@@ -25,6 +25,7 @@ class CanvasLockdownApp:
         self.is_confirmed = False
         self.is_paused = False
         self.pause_until = 0
+        self.startup_registered = False
         self.running = True
         self.enforcer_proc = None
 
@@ -100,6 +101,7 @@ class CanvasLockdownApp:
 
                 self.is_locked = bool(config_data.get("is_locked", False))
                 self.pause_until = int(config_data.get("pause_until", 0))
+                self.startup_registered = bool(config_data.get("startup_registered", False))
 
                 if "domain" in config_data:
                     self.domain_entry.insert(0, config_data["domain"])
@@ -139,6 +141,7 @@ class CanvasLockdownApp:
         config_data = {
             "is_locked": self.is_locked,
             "pause_until": self.pause_until,
+            "startup_registered": self.startup_registered,
             "domain": self.domain,
             "token": self.token,
             "expire_date": self.expire_entry.get().strip(),
@@ -149,6 +152,51 @@ class CanvasLockdownApp:
                 json.dump(config_data, f, indent=4)
         except Exception as e:
             print(f"Config write error: {e}")
+
+    def register_startup_tasks(self, silent_on_error=False):
+        """Registers elevated logon startup tasks for enforcer.exe and this script."""
+        if os.name != "nt" or self.startup_registered:
+            return
+
+        script_path = os.path.abspath(__file__)
+        python_exe = sys.executable
+        user_id = os.environ.get("USERNAME", "")
+        if not user_id:
+            return
+
+        ps_script = f"""
+$ProjectDir = "{BASE_DIR}"
+$PythonExe = "{python_exe}"
+$ScriptPath = "{script_path}"
+$UserId = "{user_id}"
+$Trigger = New-ScheduledTaskTrigger -AtLogOn
+$Principal = New-ScheduledTaskPrincipal -UserId $UserId -LogonType Interactive -RunLevel Highest
+$Settings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -ExecutionTimeLimit (New-TimeSpan -Seconds 0)
+
+if (Test-Path "{ENFORCER_PATH}") {{
+    $EnforcerAction = New-ScheduledTaskAction -Execute "{ENFORCER_PATH}" -WorkingDirectory $ProjectDir
+    Register-ScheduledTask -TaskName "CanvasLockdownEnforcer" -Action $EnforcerAction -Trigger $Trigger -Principal $Principal -Settings $Settings -Force | Out-Null
+}}
+
+$GuiAction = New-ScheduledTaskAction -Execute $PythonExe -Argument "`"$ScriptPath`"" -WorkingDirectory $ProjectDir
+Register-ScheduledTask -TaskName "CanvasLockdownGUI" -Action $GuiAction -Trigger $Trigger -Principal $Principal -Settings $Settings -Force | Out-Null
+"""
+        try:
+            result = subprocess.run(
+                ["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", ps_script],
+                creationflags=subprocess.CREATE_NO_WINDOW,
+                capture_output=True,
+                text=True,
+                timeout=20
+            )
+            if result.returncode == 0:
+                self.startup_registered = True
+                self.write_config()
+            elif not silent_on_error:
+                print(f"Startup task registration warning: {result.stderr.strip()}")
+        except Exception as e:
+            if not silent_on_error:
+                print(f"Failed to register startup tasks: {e}")
 
     def is_enforcer_running(self):
         """Checks if enforcer.exe is already running (e.g. launched by Task Scheduler)."""
@@ -196,6 +244,10 @@ class CanvasLockdownApp:
         self.token = token
         self.days_or_date = days_or_date
         self.write_config()
+
+        # Register startup tasks automatically on first run so it starts on future boots
+        if not self.startup_registered:
+            self.register_startup_tasks(silent_on_error=silent_on_error)
 
         # Launch enforcer.exe if it isn't already running
         if not self.is_enforcer_running() and (self.enforcer_proc is None or self.enforcer_proc.poll() is not None):
