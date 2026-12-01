@@ -2,6 +2,7 @@
 #include <tlhelp32.h>
 #include <iostream>
 #include <fstream>
+#include <sstream>
 #include <string>
 #include <vector>
 #include <chrono>
@@ -46,6 +47,90 @@ bool isAuthorized(const std::wstring& procName) {
         if (procName == allowed) return true;
     }
     return false;
+}
+
+// Parses strings inside "blocked_sites": [ "a.com", "b.com" ]
+std::vector<std::string> parseBlockedSites(const std::string& content) {
+    std::vector<std::string> sites;
+    size_t keyPos = content.find("\"blocked_sites\"");
+    if (keyPos == std::string::npos) return sites;
+
+    size_t openBracket = content.find('[', keyPos);
+    size_t closeBracket = content.find(']', openBracket);
+    if (openBracket == std::string::npos || closeBracket == std::string::npos) return sites;
+
+    std::string arrayStr = content.substr(openBracket + 1, closeBracket - openBracket - 1);
+    size_t pos = 0;
+    while (pos < arrayStr.size()) {
+        size_t q1 = arrayStr.find('"', pos);
+        if (q1 == std::string::npos) break;
+        size_t q2 = arrayStr.find('"', q1 + 1);
+        if (q2 == std::string::npos) break;
+        sites.push_back(arrayStr.substr(q1 + 1, q2 - q1 - 1));
+        pos = q2 + 1;
+    }
+    return sites;
+}
+
+void flushDns() {
+    system("ipconfig /flushdns >nul 2>&1");
+}
+
+void setWebsiteLockdown(bool blockEnabled, const std::vector<std::string>& sites) {
+    const std::string hostsPath = "C:\\Windows\\System32\\drivers\\etc\\hosts";
+    const std::string startMarker = "# CanvasLockdown Start";
+    const std::string endMarker = "# CanvasLockdown End";
+
+    std::ifstream inFile(hostsPath);
+    std::string existing;
+    if (inFile.is_open()) {
+        existing.assign((std::istreambuf_iterator<char>(inFile)), std::istreambuf_iterator<char>());
+        inFile.close();
+    }
+
+    // Strip any prior CanvasLockdown block so updates or unblocks are clean
+    std::string cleaned;
+    std::istringstream iss(existing);
+    std::string line;
+    bool insideBlock = false;
+    while (std::getline(iss, line)) {
+        if (line.find(startMarker) != std::string::npos) {
+            insideBlock = true;
+            continue;
+        }
+        if (line.find(endMarker) != std::string::npos) {
+            insideBlock = false;
+            continue;
+        }
+        if (!insideBlock) {
+            cleaned += line + "\n";
+        }
+    }
+
+    std::string desired = cleaned;
+    if (blockEnabled && !sites.empty()) {
+        if (!desired.empty() && desired.back() != '\n') {
+            desired += "\n";
+        }
+        desired += startMarker + "\n";
+        for (const auto& site : sites) {
+            if (!site.empty()) {
+                desired += "0.0.0.0 " + site + "\n";
+            }
+        }
+        desired += endMarker + "\n";
+    }
+
+    // Only write and flush DNS if the hosts file actually changed
+    if (desired != existing) {
+        std::ofstream outFile(hostsPath, std::ios::trunc);
+        if (outFile.is_open()) {
+            outFile << desired;
+            outFile.close();
+            flushDns();
+            std::cout << (blockEnabled ? "Updated hosts file: website lockdown ACTIVE." : "Updated hosts file: website lockdown LIFTED.") << std::endl;
+        }
+    }
 }
 
 void enforceLockdown() {
@@ -99,7 +184,12 @@ void checkConfigAndEnforce() {
             auto duration = now.time_since_epoch();
             long long currentTimestamp = std::chrono::duration_cast<std::chrono::seconds>(duration).count();
 
-            if (isLocked && currentTimestamp > pauseUntil) {
+            bool shouldEnforce = isLocked && (currentTimestamp > pauseUntil);
+            std::vector<std::string> blockedSites = parseBlockedSites(content);
+
+            setWebsiteLockdown(shouldEnforce, blockedSites);
+
+            if (shouldEnforce) {
                 enforceLockdown();
             }
         }
