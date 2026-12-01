@@ -13,12 +13,25 @@ BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 CONFIG_PATH = os.path.join(BASE_DIR, "config.json")
 ENFORCER_PATH = os.path.join(BASE_DIR, "enforcer.exe")
 
+DEFAULT_BLOCKED_SITES = [
+    "coolmathgames.com",
+    "www.coolmathgames.com",
+    "roblox.com",
+    "www.roblox.com",
+    "youtube.com",
+    "www.youtube.com",
+    "tiktok.com",
+    "www.tiktok.com",
+    "twitch.tv",
+    "www.twitch.tv",
+]
+
 
 class CanvasLockdownApp:
     def __init__(self, root):
         self.root = root
         self.root.title("Canvas Homework Enforcer")
-        self.root.geometry("400x520")
+        self.root.geometry("430x700")
 
         # State variables
         self.is_locked = False
@@ -28,6 +41,7 @@ class CanvasLockdownApp:
         self.startup_registered = False
         self.running = True
         self.enforcer_proc = None
+        self.blocked_sites = list(DEFAULT_BLOCKED_SITES)
 
         # Thread-safe cached settings
         self.domain = ""
@@ -42,21 +56,56 @@ class CanvasLockdownApp:
             self.root.after(500, self.auto_resume)
 
     def build_gui(self):
-        tk.Label(self.root, text="Canvas Domain (e.g., https://canvas.edu):").pack(pady=5)
-        self.domain_entry = tk.Entry(self.root, width=40)
+        tk.Label(self.root, text="Canvas Domain (e.g., https://canvas.edu):").pack(pady=(8, 2))
+        self.domain_entry = tk.Entry(self.root, width=42)
         self.domain_entry.pack()
 
-        tk.Label(self.root, text="API Access Token:").pack(pady=5)
-        self.token_entry = tk.Entry(self.root, width=40, show="*")
+        tk.Label(self.root, text="API Access Token:").pack(pady=(8, 2))
+        self.token_entry = tk.Entry(self.root, width=42, show="*")
         self.token_entry.pack()
 
-        tk.Label(self.root, text="API Token Expiration Date (YYYY-MM-DD):").pack(pady=5)
-        self.expire_entry = tk.Entry(self.root, width=20)
+        tk.Label(self.root, text="API Token Expiration Date (YYYY-MM-DD):").pack(pady=(8, 2))
+        self.expire_entry = tk.Entry(self.root, width=22)
         self.expire_entry.pack()
 
-        tk.Label(self.root, text="Lockdown if due within (Days OR YYYY-MM-DD):").pack(pady=5)
-        self.days_entry = tk.Entry(self.root, width=20)
+        tk.Label(self.root, text="Lockdown if due within (Days OR YYYY-MM-DD):").pack(pady=(8, 2))
+        self.days_entry = tk.Entry(self.root, width=22)
         self.days_entry.pack()
+
+        # Blocked Websites Section
+        sites_frame = tk.LabelFrame(self.root, text="Blocked Websites During Lockdown", padx=8, pady=6)
+        sites_frame.pack(pady=10, padx=14, fill=tk.X)
+
+        add_row = tk.Frame(sites_frame)
+        add_row.pack(fill=tk.X, pady=(0, 5))
+
+        self.site_entry = tk.Entry(add_row)
+        self.site_entry.pack(side=tk.LEFT, fill=tk.X, expand=True, padx=(0, 5))
+        self.site_entry.bind("<Return>", lambda event: self.add_blocked_site())
+
+        self.add_site_btn = tk.Button(add_row, text="Add", width=8, command=self.add_blocked_site)
+        self.add_site_btn.pack(side=tk.RIGHT)
+
+        list_row = tk.Frame(sites_frame)
+        list_row.pack(fill=tk.X)
+
+        scrollbar = tk.Scrollbar(list_row, orient=tk.VERTICAL)
+        self.sites_listbox = tk.Listbox(
+            list_row,
+            height=6,
+            selectmode=tk.EXTENDED,
+            yscrollcommand=scrollbar.set
+        )
+        scrollbar.config(command=self.sites_listbox.yview)
+        self.sites_listbox.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
+        scrollbar.pack(side=tk.RIGHT, fill=tk.Y)
+
+        self.remove_site_btn = tk.Button(
+            sites_frame,
+            text="Remove Selected",
+            command=self.remove_selected_sites
+        )
+        self.remove_site_btn.pack(pady=(5, 0))
 
         self.confirm_btn = tk.Button(
             self.root,
@@ -64,7 +113,7 @@ class CanvasLockdownApp:
             command=self.start_enforcer,
             bg="lightblue"
         )
-        self.confirm_btn.pack(pady=15)
+        self.confirm_btn.pack(pady=10)
 
         self.status_label = tk.Label(
             self.root,
@@ -72,7 +121,7 @@ class CanvasLockdownApp:
             fg="gray",
             font=("Arial", 14, "bold")
         )
-        self.status_label.pack(pady=10)
+        self.status_label.pack(pady=6)
 
         self.pause_btn = tk.Button(
             self.root,
@@ -80,7 +129,56 @@ class CanvasLockdownApp:
             command=self.toggle_pause,
             state=tk.DISABLED
         )
-        self.pause_btn.pack(pady=10)
+        self.pause_btn.pack(pady=6)
+
+    def normalize_domain(self, raw_site):
+        """Extracts a clean hostname from user input (handles URLs with http/https/paths)."""
+        site = raw_site.strip().lower()
+        if "://" in site:
+            site = site.split("://", 1)[1]
+        site = site.split("/", 1)[0].split("?", 1)[0].split("#", 1)[0].strip()
+        if ":" in site:
+            site = site.split(":", 1)[0]
+        return site.strip(".")
+
+    def refresh_sites_listbox(self):
+        self.sites_listbox.delete(0, tk.END)
+        for site in self.blocked_sites:
+            self.sites_listbox.insert(tk.END, site)
+
+    def add_blocked_site(self):
+        clean_host = self.normalize_domain(self.site_entry.get())
+        if not clean_host or "." not in clean_host or " " in clean_host:
+            messagebox.showwarning("Invalid Domain", "Enter a valid website domain (e.g., coolmathgames.com).")
+            return
+
+        candidates = [clean_host]
+        if clean_host.startswith("www."):
+            bare = clean_host[4:]
+            if bare:
+                candidates.append(bare)
+        else:
+            candidates.append(f"www.{clean_host}")
+
+        added = False
+        for host in candidates:
+            if host not in self.blocked_sites:
+                self.blocked_sites.append(host)
+                added = True
+
+        self.site_entry.delete(0, tk.END)
+        if added:
+            self.refresh_sites_listbox()
+            self.write_config()
+
+    def remove_selected_sites(self):
+        selected_indices = list(self.sites_listbox.curselection())
+        if not selected_indices:
+            return
+        for idx in reversed(selected_indices):
+            del self.blocked_sites[idx]
+        self.refresh_sites_listbox()
+        self.write_config()
 
     def parse_target_date(self, value_str):
         """Accepts either an integer number of days (e.g. '7') or a date ('YYYY-MM-DD')."""
@@ -103,16 +201,26 @@ class CanvasLockdownApp:
                 self.pause_until = int(config_data.get("pause_until", 0))
                 self.startup_registered = bool(config_data.get("startup_registered", False))
 
+                if isinstance(config_data.get("blocked_sites"), list):
+                    self.blocked_sites = [
+                        str(s).strip().lower() for s in config_data["blocked_sites"] if str(s).strip()
+                    ]
+
                 if "domain" in config_data:
+                    self.domain = config_data["domain"]
                     self.domain_entry.insert(0, config_data["domain"])
                 if "token" in config_data:
+                    self.token = config_data["token"]
                     self.token_entry.insert(0, config_data["token"])
                 if "expire_date" in config_data:
                     self.expire_entry.insert(0, config_data["expire_date"])
                 if "days" in config_data:
-                    self.days_entry.insert(0, config_data["days"])
+                    self.days_or_date = str(config_data["days"])
+                    self.days_entry.insert(0, self.days_or_date)
                 else:
                     self.days_entry.insert(0, "0")
+
+                self.refresh_sites_listbox()
 
                 if self.pause_until > time.time():
                     self.is_paused = True
@@ -130,6 +238,8 @@ class CanvasLockdownApp:
                 print(f"Failed to load config: {e}")
         else:
             self.days_entry.insert(0, "0")
+
+        self.refresh_sites_listbox()
         return False
 
     def auto_resume(self):
@@ -138,14 +248,19 @@ class CanvasLockdownApp:
 
     def write_config(self):
         """Writes the current state AND the user's text inputs to config.json."""
+        domain_val = self.domain or self.domain_entry.get().strip().rstrip("/")
+        token_val = self.token or self.token_entry.get().strip()
+        days_val = self.days_or_date if self.is_confirmed else (self.days_entry.get().strip() or "0")
+
         config_data = {
             "is_locked": self.is_locked,
             "pause_until": self.pause_until,
             "startup_registered": self.startup_registered,
-            "domain": self.domain,
-            "token": self.token,
+            "blocked_sites": self.blocked_sites,
+            "domain": domain_val,
+            "token": token_val,
             "expire_date": self.expire_entry.get().strip(),
-            "days": self.days_or_date
+            "days": days_val
         }
         try:
             with open(CONFIG_PATH, "w") as f:
@@ -245,7 +360,6 @@ Register-ScheduledTask -TaskName "CanvasLockdownGUI" -Action $GuiAction -Trigger
         self.days_or_date = days_or_date
         self.write_config()
 
-        # Register startup tasks automatically on first run so it starts on future boots
         if not self.startup_registered:
             self.register_startup_tasks(silent_on_error=silent_on_error)
 
