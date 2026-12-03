@@ -128,18 +128,13 @@ void setWebsiteLockdown(bool blockEnabled, const std::vector<std::string>& sites
             outFile << desired;
             outFile.close();
             flushDns();
-            std::cout << (blockEnabled ? "Website lockdown ACTIVE (hosts updated & DNS flushed)."
-                                       : "Website lockdown LIFTED (hosts cleaned & DNS flushed).")
-                      << std::endl;
         }
     } else if (!blockEnabled && hadBlock) {
-        // Fallback cleanup if a block marker was left behind
         std::ofstream outFile(hostsPath, std::ios::trunc);
         if (outFile.is_open()) {
             outFile << cleaned;
             outFile.close();
             flushDns();
-            std::cout << "Website lockdown LIFTED (cleaned leftover hosts entries)." << std::endl;
         }
     }
 }
@@ -162,7 +157,6 @@ void enforceLockdown() {
                 if (hProcess != NULL) {
                     TerminateProcess(hProcess, 9);
                     CloseHandle(hProcess);
-                    std::wcout << L"Terminated unauthorized app: " << procName << std::endl;
                 }
             }
         } while (Process32NextW(hSnap, &pe32));
@@ -210,7 +204,10 @@ void checkConfigAndEnforce() {
 }
 
 int main() {
-    std::cout << "Starting C++ OS Enforcer Daemon..." << std::endl;
+    HWND hWnd = GetConsoleWindow();
+    if (hWnd != NULL) {
+        ShowWindow(hWnd, SW_HIDE);
+    }
     checkConfigAndEnforce();
     return 0;
 }

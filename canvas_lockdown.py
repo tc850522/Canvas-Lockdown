@@ -274,7 +274,8 @@ class CanvasLockdownApp:
             return
 
         script_path = os.path.abspath(__file__)
-        python_exe = sys.executable
+        pythonw_candidate = os.path.join(os.path.dirname(sys.executable), "pythonw.exe")
+        python_exe = pythonw_candidate if os.path.exists(pythonw_candidate) else sys.executable
         user_id = os.environ.get("USERNAME", "")
         if not user_id:
             return
@@ -364,13 +365,13 @@ Register-ScheduledTask -TaskName "CanvasLockdownGUI" -Action $GuiAction -Trigger
         if not self.startup_registered:
             self.register_startup_tasks(silent_on_error=silent_on_error)
 
-        # Launch enforcer.exe if it isn't already running
+        # Launch enforcer.exe silently without opening a console window
         if not self.is_enforcer_running() and (self.enforcer_proc is None or self.enforcer_proc.poll() is not None):
             try:
                 self.enforcer_proc = subprocess.Popen(
                     [ENFORCER_PATH],
                     cwd=BASE_DIR,
-                    creationflags=subprocess.CREATE_NEW_CONSOLE
+                    creationflags=subprocess.CREATE_NO_WINDOW
                 )
             except Exception as e:
                 if not silent_on_error:
