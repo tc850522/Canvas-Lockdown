@@ -355,6 +355,7 @@ Register-ScheduledTask -TaskName "CanvasLockdownGUI" -Action $GuiAction -Trigger
                 messagebox.showerror("Invalid Date", "Please format the expiration date as YYYY-MM-DD.")
             return
 
+        # Keep cached settings in sync on every confirmation/update
         self.domain = domain
         self.token = token
         self.days_or_date = days_or_date

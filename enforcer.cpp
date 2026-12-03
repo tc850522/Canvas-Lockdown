@@ -88,7 +88,7 @@ void setWebsiteLockdown(bool blockEnabled, const std::vector<std::string>& sites
         inFile.close();
     }
 
-    // Strip any prior CanvasLockdown block so updates or unblocks are clean
+    // Strip any prior CanvasLockdown block so pausing or unlocking cleanly removes blocks
     std::string cleaned;
     std::istringstream iss(existing);
     std::string line;
@@ -121,14 +121,25 @@ void setWebsiteLockdown(bool blockEnabled, const std::vector<std::string>& sites
         desired += endMarker + "\n";
     }
 
-    // Only write and flush DNS if the hosts file actually changed
+    bool hadBlock = (existing.find(startMarker) != std::string::npos);
     if (desired != existing) {
         std::ofstream outFile(hostsPath, std::ios::trunc);
         if (outFile.is_open()) {
             outFile << desired;
             outFile.close();
             flushDns();
-            std::cout << (blockEnabled ? "Updated hosts file: website lockdown ACTIVE." : "Updated hosts file: website lockdown LIFTED.") << std::endl;
+            std::cout << (blockEnabled ? "Website lockdown ACTIVE (hosts updated & DNS flushed)."
+                                       : "Website lockdown LIFTED (hosts cleaned & DNS flushed).")
+                      << std::endl;
+        }
+    } else if (!blockEnabled && hadBlock) {
+        // Fallback cleanup if a block marker was left behind
+        std::ofstream outFile(hostsPath, std::ios::trunc);
+        if (outFile.is_open()) {
+            outFile << cleaned;
+            outFile.close();
+            flushDns();
+            std::cout << "Website lockdown LIFTED (cleaned leftover hosts entries)." << std::endl;
         }
     }
 }
@@ -184,6 +195,7 @@ void checkConfigAndEnforce() {
             auto duration = now.time_since_epoch();
             long long currentTimestamp = std::chrono::duration_cast<std::chrono::seconds>(duration).count();
 
+            // Automatically true when locked and unpaused, and false when paused or unlocked
             bool shouldEnforce = isLocked && (currentTimestamp > pauseUntil);
             std::vector<std::string> blockedSites = parseBlockedSites(content);
 
